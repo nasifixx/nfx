@@ -1,53 +1,50 @@
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
-umask 077
+umask 022
+
+export XDEBUG_MODE=off
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
 cd "$ROOT"
 
 LOG_DIR="$HOME/NFX_DEPLOYMENT_LOGS"
-mkdir -p "$LOG_DIR"
 
-LOG="$LOG_DIR/nfx-deployment-$(date +%Y%m%d_%H%M%S).log"
+mkdir -p "$LOG_DIR"
+chmod 700 "$LOG_DIR"
+
+LOG="$LOG_DIR/V27_$(date +%Y%m%d_%H%M%S).log"
+
+touch "$LOG"
+chmod 600 "$LOG"
 
 exec > >(tee -a "$LOG") 2>&1
 
-trap 'echo "DEPLOYMENT FAILED AT LINE $LINENO"' ERR
+trap 'echo "ERROR: Deployment failed at line $LINENO"' ERR
 
 echo "========================================"
-echo " NASIFIXX PRODUCTION DEPLOYMENT V24"
+echo " NASIFIXX SERVER DEPLOYMENT V27"
 echo "========================================"
 
 echo "Project: $ROOT"
 echo "Account: $(whoami)"
-echo "Server: $(hostname)"
+echo "Hostname: $(hostname -f)"
 echo "Log: $LOG"
 
 test -f artisan
-test -f composer.json
 test -f composer.lock
 test -f .env.example
 
-echo "===== 1. PRODUCTION DIRECTORIES ====="
-
-mkdir -p \
-    storage/app/public \
-    storage/framework/cache/data \
-    storage/framework/sessions \
-    storage/framework/views \
-    storage/logs \
-    bootstrap/cache
-
-chmod -R u+rwX storage bootstrap/cache
-
-echo "===== 2. PHP SELECTION ====="
+echo "===== 1. PHP DISCOVERY ====="
 
 PHP=""
 
 for BIN in \
     /opt/cpanel/ea-php85/root/usr/bin/php \
     /opt/cpanel/ea-php84/root/usr/bin/php \
+    /opt/alt/php85/usr/bin/php \
+    /opt/alt/php84/usr/bin/php \
     /usr/local/bin/php \
     /usr/bin/php
 do
@@ -64,15 +61,40 @@ do
 done
 
 if [ -z "$PHP" ]; then
-    echo "ERROR: Compatible PHP not found."
+    echo "STOP: Compatible PHP with PDO MySQL not found."
     exit 1
 fi
 
 echo "Selected PHP: $PHP"
-
 "$PHP" -v
 
-echo "===== 3. COMPOSER DISCOVERY ====="
+echo "===== 2. FILE PERMISSIONS ====="
+
+chmod 755 "$ROOT"
+chmod 755 public
+chmod 644 .htaccess
+chmod 644 public/.htaccess
+chmod 644 public/index.php
+chmod 755 scripts/cpanel-deploy.sh
+
+if [ -d public/build ]; then
+    find public/build -type d -exec chmod 755 {} +
+    find public/build -type f -exec chmod 644 {} +
+fi
+
+echo "===== 3. STORAGE DIRECTORIES ====="
+
+mkdir -p \
+    storage/app/public \
+    storage/framework/cache/data \
+    storage/framework/sessions \
+    storage/framework/views \
+    storage/logs \
+    bootstrap/cache
+
+chmod -R u+rwX storage bootstrap/cache
+
+echo "===== 4. COMPOSER DISCOVERY ====="
 
 COMPOSER=""
 
@@ -93,32 +115,35 @@ if [ -z "$COMPOSER" ]; then
 fi
 
 if [ -z "$COMPOSER" ]; then
-    echo "ERROR: Composer not available."
+    echo "STOP: Composer is unavailable on hosting."
     exit 1
 fi
 
-echo "Composer: $COMPOSER"
-
 "$PHP" "$COMPOSER" --version
 
-echo "===== 4. INSTALL DEPENDENCIES ====="
+echo "===== 5. INSTALL PRODUCTION DEPENDENCIES ====="
 
 "$PHP" "$COMPOSER" install \
     --no-dev \
     --prefer-dist \
-    --optimize-autoloader \
     --no-interaction \
+    --optimize-autoloader \
     --no-scripts
 
-test -f vendor/autoload.php
+test -s vendor/autoload.php
 
 "$PHP" "$COMPOSER" check-platform-reqs --no-dev
 
-echo "===== 5. PRODUCTION ENVIRONMENT ====="
+echo "===== 6. ENV CONFIGURATION ====="
 
 if [ ! -f .env ]; then
 
-    cp .env.example .env
+    (
+        umask 077
+        cp .env.example .env
+    )
+
+    chmod 600 .env
 
     sed -i \
         -e 's/^APP_ENV=.*/APP_ENV=production/' \
@@ -129,7 +154,7 @@ if [ ! -f .env ]; then
         -e 's/^QUEUE_CONNECTION=.*/QUEUE_CONNECTION=sync/' \
         .env
 
-    echo "Production ENV created."
+    echo "SUCCESS: Production ENV created."
 
 else
 
@@ -139,48 +164,92 @@ fi
 
 chmod 600 .env
 
-echo "===== 6. CLEAR CONFIG CACHE ====="
+echo "===== 7. CLEAR STALE CONFIGURATION ====="
 
 "$PHP" artisan config:clear
 
-echo "===== 7. APPLICATION KEY ====="
+echo "===== 8. APPLICATION KEY ====="
 
 if "$PHP" -r '
 require "vendor/autoload.php";
 $env = Dotenv\Dotenv::createImmutable(getcwd())->safeLoad();
 exit(empty($env["APP_KEY"]) ? 0 : 1);
 '; then
+
     "$PHP" artisan key:generate --force
+
 else
+
     echo "Existing APP_KEY preserved."
+
 fi
 
-echo "===== 8. PACKAGE DISCOVERY ====="
+echo "===== 9. LARAVEL CACHE ====="
 
 "$PHP" artisan package:discover
-
-echo "===== 9. CLEAR VIEW CACHE ====="
-
-"$PHP" artisan view:clear
+"$PHP" artisan config:clear
 "$PHP" artisan route:clear
+"$PHP" artisan view:clear
 
-echo "===== 10. VERIFY PRODUCTION ASSETS ====="
+echo "===== 10. FRONTEND ASSETS ====="
 
 test -s public/build/manifest.json
 
-echo "Production assets: OK"
+echo "Production Vite assets: OK"
 
-echo "===== 11. LARAVEL VERIFICATION ====="
+echo "===== 11. APPLICATION VERIFICATION ====="
 
 "$PHP" artisan --version
 "$PHP" -l public/index.php
 
-echo "===== 12. REQUIRED FILES ====="
+echo "===== 12. DATABASE CHECK ====="
+
+"$PHP" <<'PHP_CODE'
+<?php
+
+require 'vendor/autoload.php';
+
+$app = require 'bootstrap/app.php';
+
+try {
+    $app->make(
+        Illuminate\Contracts\Console\Kernel::class
+    )->bootstrap();
+
+    echo "SUCCESS: Laravel application booted.\n";
+
+    $driver = config('database.default');
+
+    echo "Database Driver: $driver\n";
+
+    if ($driver !== 'mysql') {
+        echo "PENDING: Configure cPanel MySQL in .env.\n";
+        exit(0);
+    }
+
+    try {
+        Illuminate\Support\Facades\DB::connection()->getPdo();
+        echo "SUCCESS: MySQL connected.\n";
+    } catch (Throwable $e) {
+        echo "PENDING: Database credentials or connection need verification.\n";
+        echo "Error Code: " . $e->getCode() . "\n";
+    }
+
+} catch (Throwable $e) {
+    echo "ERROR: Laravel application boot failed.\n";
+    echo "Exception: " . get_class($e) . "\n";
+    echo "Review the private Laravel error log.\n";
+    exit(1);
+}
+PHP_CODE
+
+echo "===== 13. FINAL FILE VERIFICATION ====="
 
 for FILE in \
     .env \
     vendor/autoload.php \
     public/index.php \
+    public/.htaccess \
     public/build/manifest.json
 do
     test -f "$FILE"
@@ -188,13 +257,11 @@ do
 done
 
 echo "========================================"
-echo " PRODUCTION DEPLOYMENT COMPLETE"
+echo " SERVER SETUP V27 COMPLETED"
 echo "========================================"
 
 echo "Project: $ROOT"
-echo "ENV: $ROOT/.env"
 echo "Document Root: $ROOT/public"
-echo "Deployment Log: $LOG"
-
-echo "Database configuration must be verified separately."
+echo "ENV: $ROOT/.env"
+echo "Log: $LOG"
 
