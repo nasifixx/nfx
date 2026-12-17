@@ -1,5 +1,4 @@
 ---
 deployment:
   tasks:
-    - /bin/bash ./scripts/cpanel-audit.sh
-    - /bin/bash ./scripts/cpanel-deploy.sh
+    - /bin/bash ./scripts/cpanel-live-sync.sh
