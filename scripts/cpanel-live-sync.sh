@@ -4,7 +4,7 @@ set -Eeuo pipefail
 umask 022
 
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET="/home/himelinc/test.himelin.com"
+TARGET="/home/himelinc/test.nasifixx.com"
 
 LOG_DIR="$HOME/NFX_DEPLOYMENT_LOGS"
 
