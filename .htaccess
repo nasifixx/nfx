@@ -1,24 +1,22 @@
-# NFX SECURITY V20
+# NASIFIXX ROOT SECURITY V25
 
 Options -Indexes
 
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
+    # Prevent access to hidden files.
     RewriteRule (^|/)\. - [F,L]
 
+    # Protect private application directories.
     RewriteRule ^(app|bootstrap|config|database|resources|routes|storage|tests|vendor|scripts|node_modules)(/|$) - [F,L,NC]
 
+    # Protect sensitive project files.
     RewriteRule ^(artisan|composer\.(json|lock)|package(-lock)?\.json|phpunit\.xml|vite\.config\.js)$ - [F,L,NC]
 
     RewriteRule \.(env|sql|log|bak|ini|ya?ml|md)$ - [F,L,NC]
 
-    RewriteRule ^$ public/ [L]
-
+    # Prevent direct access to non-public files.
     RewriteCond %{REQUEST_URI} !^/public(/|$)
     RewriteRule ^(.*)$ public/$1 [L]
 </IfModule>
-
-# END NFX SECURITY V20
-
-
