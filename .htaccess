@@ -1,0 +1,9 @@
+# NFX SECURITY V19
+Options -Indexes
+
+# Block HTTP access to the Laravel project root.
+<FilesMatch ".*">
+    Require all denied
+</FilesMatch>
+# END NFX SECURITY V19
+
