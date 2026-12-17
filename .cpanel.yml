@@ -1,4 +1,4 @@
 ---
 deployment:
   tasks:
-    - /bin/bash ./scripts/cpanel-live-sync.sh
+    - /bin/bash ./scripts/cpanel-server-repair.sh
