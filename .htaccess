@@ -1,12 +1,10 @@
-# NASIFIXX Production Security V27
+# NASIFIXX PRODUCTION SECURITY V29
 
 Options -Indexes
 
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
-    # Deny requests when the Laravel project root
-    # is incorrectly configured as the document root.
     RewriteCond %{DOCUMENT_ROOT}/artisan -f
     RewriteRule ^ - [F,L]
 </IfModule>

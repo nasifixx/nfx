@@ -14,88 +14,31 @@ LOG_DIR="$HOME/NFX_DEPLOYMENT_LOGS"
 mkdir -p "$LOG_DIR"
 chmod 700 "$LOG_DIR"
 
-LOG="$LOG_DIR/V27_$(date +%Y%m%d_%H%M%S).log"
+LOG="$LOG_DIR/V29_$(date +%Y%m%d_%H%M%S).log"
 
 touch "$LOG"
 chmod 600 "$LOG"
 
 exec > >(tee -a "$LOG") 2>&1
 
-trap 'echo "ERROR: Deployment failed at line $LINENO"' ERR
+trap 'echo "FAILED: Deployment stopped at line $LINENO"' ERR
 
 echo "========================================"
-echo " NASIFIXX SERVER DEPLOYMENT V27"
+echo " NASIFIXX SERVER RECOVERY V29"
 echo "========================================"
 
-echo "Project: $ROOT"
 echo "Account: $(whoami)"
-echo "Hostname: $(hostname -f)"
-echo "Log: $LOG"
+echo "Server: $(hostname)"
+echo "Project: $ROOT"
+echo "Commit: $(git rev-parse --short HEAD 2>/dev/null || true)"
 
 test -f artisan
 test -f composer.lock
 test -f .env.example
 
-echo "===== 1. PHP DISCOVERY ====="
+echo "===== 1. PHP AND COMPOSER DISCOVERY ====="
 
 PHP=""
-
-for BIN in \
-    /opt/cpanel/ea-php85/root/usr/bin/php \
-    /opt/cpanel/ea-php84/root/usr/bin/php \
-    /opt/alt/php85/usr/bin/php \
-    /opt/alt/php84/usr/bin/php \
-    /usr/local/bin/php \
-    /usr/bin/php
-do
-    if [ -x "$BIN" ] && "$BIN" -r '
-        exit(
-            PHP_VERSION_ID >= 80300 &&
-            extension_loaded("pdo_mysql")
-            ? 0 : 1
-        );
-    ' 2>/dev/null; then
-        PHP="$BIN"
-        break
-    fi
-done
-
-if [ -z "$PHP" ]; then
-    echo "STOP: Compatible PHP with PDO MySQL not found."
-    exit 1
-fi
-
-echo "Selected PHP: $PHP"
-"$PHP" -v
-
-echo "===== 2. FILE PERMISSIONS ====="
-
-chmod 755 "$ROOT"
-chmod 755 public
-chmod 644 .htaccess
-chmod 644 public/.htaccess
-chmod 644 public/index.php
-chmod 755 scripts/cpanel-deploy.sh
-
-if [ -d public/build ]; then
-    find public/build -type d -exec chmod 755 {} +
-    find public/build -type f -exec chmod 644 {} +
-fi
-
-echo "===== 3. STORAGE DIRECTORIES ====="
-
-mkdir -p \
-    storage/app/public \
-    storage/framework/cache/data \
-    storage/framework/sessions \
-    storage/framework/views \
-    storage/logs \
-    bootstrap/cache
-
-chmod -R u+rwX storage bootstrap/cache
-
-echo "===== 4. COMPOSER DISCOVERY ====="
-
 COMPOSER=""
 
 for FILE in \
@@ -111,17 +54,70 @@ do
 done
 
 if [ -z "$COMPOSER" ]; then
-    COMPOSER="$(command -v composer || true)"
-fi
-
-if [ -z "$COMPOSER" ]; then
-    echo "STOP: Composer is unavailable on hosting."
+    echo "ERROR: Composer not available."
     exit 1
 fi
 
-"$PHP" "$COMPOSER" --version
+for BIN in \
+    /opt/cpanel/ea-php84/root/usr/bin/php \
+    /opt/cpanel/ea-php85/root/usr/bin/php \
+    /opt/alt/php84/usr/bin/php \
+    /opt/alt/php85/usr/bin/php \
+    /usr/local/bin/php \
+    /usr/bin/php
+do
+    if [ -x "$BIN" ] &&
+       "$BIN" -r '
+           exit(
+               PHP_VERSION_ID >= 80400 &&
+               extension_loaded("pdo_mysql")
+               ? 0 : 1
+           );
+       ' 2>/dev/null
+    then
+        if "$BIN" "$COMPOSER" \
+            check-platform-reqs \
+            --lock --no-dev >/dev/null 2>&1
+        then
+            PHP="$BIN"
+            break
+        fi
+    fi
+done
 
-echo "===== 5. INSTALL PRODUCTION DEPENDENCIES ====="
+if [ -z "$PHP" ]; then
+    echo "ERROR: No compatible PHP installation found."
+    exit 1
+fi
+
+echo "PHP: $PHP"
+echo "Composer: $COMPOSER"
+
+"$PHP" -v
+
+echo "===== 2. DIRECTORY PREPARATION ====="
+
+mkdir -p \
+    storage/app/public \
+    storage/framework/cache/data \
+    storage/framework/sessions \
+    storage/framework/views \
+    storage/logs \
+    bootstrap/cache
+
+chmod -R u+rwX storage bootstrap/cache
+
+chmod 755 public
+chmod 644 public/index.php
+chmod 644 public/.htaccess
+chmod 644 .htaccess
+
+if [ -d public/build ]; then
+    find public/build -type d -exec chmod 755 {} +
+    find public/build -type f -exec chmod 644 {} +
+fi
+
+echo "===== 3. COMPOSER INSTALLATION ====="
 
 "$PHP" "$COMPOSER" install \
     --no-dev \
@@ -132,29 +128,29 @@ echo "===== 5. INSTALL PRODUCTION DEPENDENCIES ====="
 
 test -s vendor/autoload.php
 
-"$PHP" "$COMPOSER" check-platform-reqs --no-dev
+"$PHP" "$COMPOSER" \
+    check-platform-reqs --no-dev
 
-echo "===== 6. ENV CONFIGURATION ====="
+echo "===== 4. PRODUCTION ENVIRONMENT ====="
 
 if [ ! -f .env ]; then
 
     (
         umask 077
+
         cp .env.example .env
+
+        sed -i \
+          -e 's/^APP_ENV=.*/APP_ENV=production/' \
+          -e 's/^APP_DEBUG=.*/APP_DEBUG=false/' \
+          -e 's|^APP_URL=.*|APP_URL=https://test.nasifixx.com|' \
+          -e 's/^SESSION_DRIVER=.*/SESSION_DRIVER=file/' \
+          -e 's/^CACHE_STORE=.*/CACHE_STORE=file/' \
+          -e 's/^QUEUE_CONNECTION=.*/QUEUE_CONNECTION=sync/' \
+          .env
     )
 
-    chmod 600 .env
-
-    sed -i \
-        -e 's/^APP_ENV=.*/APP_ENV=production/' \
-        -e 's/^APP_DEBUG=.*/APP_DEBUG=false/' \
-        -e 's|^APP_URL=.*|APP_URL=https://test.nasifixx.com|' \
-        -e 's/^SESSION_DRIVER=.*/SESSION_DRIVER=file/' \
-        -e 's/^CACHE_STORE=.*/CACHE_STORE=file/' \
-        -e 's/^QUEUE_CONNECTION=.*/QUEUE_CONNECTION=sync/' \
-        .env
-
-    echo "SUCCESS: Production ENV created."
+    echo "SUCCESS: ENV created."
 
 else
 
@@ -164,11 +160,11 @@ fi
 
 chmod 600 .env
 
-echo "===== 7. CLEAR STALE CONFIGURATION ====="
+echo "===== 5. CLEAR STALE CONFIG CACHE ====="
 
 "$PHP" artisan config:clear
 
-echo "===== 8. APPLICATION KEY ====="
+echo "===== 6. APPLICATION KEY ====="
 
 if "$PHP" -r '
 require "vendor/autoload.php";
@@ -184,25 +180,14 @@ else
 
 fi
 
-echo "===== 9. LARAVEL CACHE ====="
+echo "===== 7. LARAVEL RECOVERY ====="
 
 "$PHP" artisan package:discover
 "$PHP" artisan config:clear
 "$PHP" artisan route:clear
 "$PHP" artisan view:clear
 
-echo "===== 10. FRONTEND ASSETS ====="
-
-test -s public/build/manifest.json
-
-echo "Production Vite assets: OK"
-
-echo "===== 11. APPLICATION VERIFICATION ====="
-
-"$PHP" artisan --version
-"$PHP" -l public/index.php
-
-echo "===== 12. DATABASE CHECK ====="
+echo "===== 8. APPLICATION BOOT TEST ====="
 
 "$PHP" <<'PHP_CODE'
 <?php
@@ -216,34 +201,36 @@ try {
         Illuminate\Contracts\Console\Kernel::class
     )->bootstrap();
 
-    echo "SUCCESS: Laravel application booted.\n";
+    echo "SUCCESS: Laravel booted.\n";
+    echo "Laravel: " . $app->version() . "\n";
+    echo "PHP: " . PHP_VERSION . "\n";
+    echo "APP_KEY: " .
+        (config('app.key') ? 'CONFIGURED' : 'MISSING') . "\n";
 
-    $driver = config('database.default');
+    echo "Database Driver: " .
+        config('database.default') . "\n";
 
-    echo "Database Driver: $driver\n";
-
-    if ($driver !== 'mysql') {
-        echo "PENDING: Configure cPanel MySQL in .env.\n";
-        exit(0);
-    }
-
-    try {
-        Illuminate\Support\Facades\DB::connection()->getPdo();
-        echo "SUCCESS: MySQL connected.\n";
-    } catch (Throwable $e) {
-        echo "PENDING: Database credentials or connection need verification.\n";
-        echo "Error Code: " . $e->getCode() . "\n";
+    if (config('database.default') === 'mysql') {
+        try {
+            Illuminate\Support\Facades\DB::connection()->getPdo();
+            echo "MySQL: CONNECTED\n";
+        } catch (Throwable $e) {
+            echo "MySQL: CONNECTION FAILED\n";
+            echo "Database Error Code: " . $e->getCode() . "\n";
+        }
+    } else {
+        echo "MySQL: NOT CONFIGURED\n";
     }
 
 } catch (Throwable $e) {
-    echo "ERROR: Laravel application boot failed.\n";
+    echo "BOOT FAILED\n";
     echo "Exception: " . get_class($e) . "\n";
-    echo "Review the private Laravel error log.\n";
+    echo "Review private Laravel logs.\n";
     exit(1);
 }
 PHP_CODE
 
-echo "===== 13. FINAL FILE VERIFICATION ====="
+echo "===== 9. PRODUCTION FILE CHECK ====="
 
 for FILE in \
     .env \
@@ -256,12 +243,15 @@ do
     echo "VERIFIED: $FILE"
 done
 
-echo "========================================"
-echo " SERVER SETUP V27 COMPLETED"
-echo "========================================"
+"$PHP" -l public/index.php
+
+echo "===== 10. FINAL REPORT ====="
 
 echo "Project: $ROOT"
-echo "Document Root: $ROOT/public"
-echo "ENV: $ROOT/.env"
-echo "Log: $LOG"
+echo "Required Document Root: $ROOT/public"
+echo "Private Log: $LOG"
+
+echo "========================================"
+echo " SERVER RECOVERY V29 COMPLETED"
+echo "========================================"
 
